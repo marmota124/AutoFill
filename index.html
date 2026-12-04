@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lector de Documentos - CURP y Actas</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container">
+      <h1>Extractor de Documentos</h1>
+      <p>Sube archivos PDF o DOCX, captura el nombre si lo deseas y gestiona los registros</p>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Formulario de subida y captura -->
+    <section class="card upload-section">
+      <form id="uploadForm">
+        <div class="field-group">
+          <label for="nombreManual">
+            Nombre completo <span class="hint">(opcional — no se usa para validar duplicados, solo la CURP)</span>
+          </label>
+          <input
+            type="text"
+            id="nombreManual"
+            name="nombreManual"
+            placeholder="Ej. Ángel Haziel Chávez Arévalo"
+            autocomplete="off"
+          />
+        </div>
+
+        <label for="documento" class="drop-zone" id="dropZone">
+          <span class="icon">📄</span>
+          <span id="fileName">Haz clic o arrastra un archivo (.pdf o .docx)</span>
+          <input type="file" id="documento" name="documento" accept=".pdf,.docx" required hidden />
+        </label>
+
+        <button type="submit" class="btn-primary" id="submitBtn">Procesar Documento</button>
+      </form>
+
+      <div id="resultadoBox" class="resultado hidden"></div>
+    </section>
+
+    <!-- Tablas con pestañas -->
+    <section class="card">
+      <div class="tabs-header">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="curps">
+            Tabla CURPs (<span id="countCurps">0</span>)
+          </button>
+          <button class="tab-btn" data-tab="actas">
+            Actas de Nacimiento (<span id="countActas">0</span>)
+          </button>
+        </div>
+        <button id="refreshBtn" class="btn-secondary">↻ Actualizar</button>
+      </div>
+
+      <!-- Tabla CURPs -->
+      <div id="tab-curps" class="tab-content active">
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Nombre</th>
+                <th>CURP</th>
+                <th>Edad</th>
+                <th>Archivo</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyCurps"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tabla Actas -->
+      <div id="tab-actas" class="tab-content">
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Nombre Completo</th>
+                <th>CURP</th>
+                <th>Fecha Nac.</th>
+                <th>Edad</th>
+                <th>Sexo</th>
+                <th>Lugar Nac.</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyActas"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const form = document.getElementById("uploadForm");
+    const nombreInput = document.getElementById("nombreManual");
+    const fileInput = document.getElementById("documento");
+    const fileNameSpan = document.getElementById("fileName");
+    const dropZone = document.getElementById("dropZone");
+    const resultadoBox = document.getElementById("resultadoBox");
+    const submitBtn = document.getElementById("submitBtn");
+
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files.length > 0) {
+        fileNameSpan.textContent = `Seleccionado: ${fileInput.files[0].name}`;
+      }
+    });
+
+    dropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropZone.classList.add("dragover");
+    });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+    dropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropZone.classList.remove("dragover");
+      if (e.dataTransfer.files.length > 0) {
+        fileInput.files = e.dataTransfer.files;
+        fileNameSpan.textContent = `Seleccionado: ${e.dataTransfer.files[0].name}`;
+      }
+    });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!fileInput.files.length) return;
+
+      const formData = new FormData();
+      formData.append("documento", fileInput.files[0]);
+      formData.append("nombreManual", nombreInput.value.trim());
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Procesando...";
+      resultadoBox.className = "resultado hidden";
+
+      try {
+        const res = await fetch("/api/procesar", { method: "POST", body: formData });
+        const data = await res.json();
+
+        resultadoBox.classList.remove("hidden");
+
+        if (!res.ok) {
+          resultadoBox.className = "resultado error";
+          resultadoBox.innerHTML = `<strong>Error:</strong> ${data.error}`;
+        } else if (data.duplicado) {
+          resultadoBox.className = "resultado warning";
+          resultadoBox.innerHTML = `
+            <strong>⚠️ Duplicado por CURP:</strong> Ya existe un registro con esta CURP en <code>${data.tabla}</code> (ID: ${data.id}).
+            <pre>${JSON.stringify(data.datos, null, 2)}</pre>
+          `;
+        } else if (data.guardado) {
+          resultadoBox.className = "resultado success";
+          resultadoBox.innerHTML = `
+            <strong>✅ Guardado con éxito</strong> en <code>${data.tabla}</code> (Nuevo ID: ${data.id}).
+            <pre>${JSON.stringify(data.datos, null, 2)}</pre>
+          `;
+          nombreInput.value = "";
+        } else {
+          resultadoBox.className = "resultado error";
+          resultadoBox.innerHTML = `<strong>No reconocido:</strong> ${data.motivo}`;
+        }
+
+        cargarRegistros();
+      } catch (err) {
+        resultadoBox.className = "resultado error";
+        resultadoBox.textContent = "Error de conexión con el servidor.";
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Procesar Documento";
+      }
+    });
+
+    async function eliminarRegistro(tabla, id) {
+      const confirmar = confirm(`¿Eliminar el registro #${id} de ${tabla}?`);
+      if (!confirmar) return;
+
+      try {
+        const res = await fetch(`/api/registros/${tabla}/${id}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.error || "No se pudo eliminar el registro.");
+          return;
+        }
+        cargarRegistros();
+      } catch {
+        alert("Error de conexión al eliminar.");
+      }
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-content").forEach((c) => c.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+      });
+    });
+
+    function escaparHtml(valor) {
+      if (valor === null || valor === undefined) return "-";
+      return String(valor)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    async function cargarRegistros() {
+      const res = await fetch("/api/registros");
+      const { curps, actas } = await res.json();
+
+      document.getElementById("countCurps").textContent = curps.length;
+      document.getElementById("countActas").textContent = actas.length;
+
+      document.getElementById("tbodyCurps").innerHTML = curps.length
+        ? curps
+            .map(
+              (c) => `
+            <tr>
+              <td>${c.id}</td>
+              <td>${escaparHtml(c.nombre_completo)}</td>
+              <td><strong>${escaparHtml(c.curp)}</strong></td>
+              <td>${c.edad ?? "-"}</td>
+              <td>${escaparHtml(c.nombre_archivo)}</td>
+              <td>
+                <button class="btn-danger" onclick="eliminarRegistro('curps', ${c.id})">Eliminar</button>
+              </td>
+            </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="6" class="empty">Sin registros aún</td></tr>`;
+
+      document.getElementById("tbodyActas").innerHTML = actas.length
+        ? actas
+            .map(
+              (a) => `
+            <tr>
+              <td>${a.id}</td>
+              <td><strong>${escaparHtml(a.nombre_completo)}</strong></td>
+              <td>${escaparHtml(a.curp)}</td>
+              <td>${escaparHtml(a.fecha_nacimiento)}</td>
+              <td>${a.edad ?? "-"}</td>
+              <td>${escaparHtml(a.sexo)}</td>
+              <td>${escaparHtml(a.lugar_nacimiento)}</td>
+              <td>
+                <button class="btn-danger" onclick="eliminarRegistro('actas_nacimiento', ${a.id})">Eliminar</button>
+              </td>
+            </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="8" class="empty">Sin registros aún</td></tr>`;
+    }
+
+    document.getElementById("refreshBtn").addEventListener("click", cargarRegistros);
+    cargarRegistros();
+  </script>
+</body>
+</html>
